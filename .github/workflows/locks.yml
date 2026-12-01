@@ -87,16 +87,18 @@ jobs:
           {
             echo "### ${{ matrix.workers }} processes"
             echo
-            echo '| harness | passed | failed |'
-            echo '|---|---|---|'
+            echo '| harness | passed | failed | median of the passed, s |'
+            echo '|---|---|---|---|'
             python -c '
-          import json, collections
-          counts = collections.defaultdict(lambda: [0, 0])
+          import json, collections, statistics
+          runs = collections.defaultdict(list)
           for line in open("results/runs.jsonl"):
               run = json.loads(line)
-              counts[run["harness"]][0 if run["passed"] else 1] += 1
-          for harness, (passed, failed) in counts.items():
-              print(f"| `{harness}` | {passed} | {failed} |")
+              runs[run["harness"]].append(run)
+          for harness, its in runs.items():
+              seconds = [run["seconds"] for run in its if run["passed"]]
+              median = f"{statistics.median(seconds):.1f}" if seconds else "—"
+              print(f"| `{harness}` | {len(seconds)} | {len(its) - len(seconds)} | {median} |")
           '
             echo
             echo "Lines of the log saying \`out of shared memory\`: $(grep -c 'out of shared memory' results/log.txt || true)"
