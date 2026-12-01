@@ -1,0 +1,108 @@
+# More processes than the lock table of Postgres has room for. Every process of a run under
+# pytest-xdist gets a database of its own; with `schema=create` each builds its schema in one
+# transaction, and all of them at the same moment, at the start. The runner has four cores, so the
+# processes here are more than it has: the lock table is the server's, whatever the cores.
+#
+# What fails, fails before the first test, so only a handful of tests are run: `tests/units`.
+# Postgres runs with its settings as they come.
+name: locks
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Runs of each harness, in turns
+        default: '5'
+
+permissions:
+  contents: read
+
+jobs:
+  peak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install what uv.lock names
+        run: |
+          pip install uv
+          uv sync --frozen
+      - name: The locks of one build
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/locks.py | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  workers:
+    name: ${{ matrix.workers }} processes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [4, 8, 16, 24]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install what uv.lock names
+        run: |
+          pip install uv
+          uv sync --frozen
+      - name: Built by each process, and copied from a template, in turns
+        run: |
+          mkdir -p results
+          uv run python speedrun.py "fast,workers=${{ matrix.workers }}" "fast,workers=${{ matrix.workers }},schema=template" \
+            --rounds "${{ inputs.rounds }}" --json results/runs.jsonl -- tests/units 2>&1 | tee results/log.txt || true
+      - name: What passed
+        run: |
+          {
+            echo "### ${{ matrix.workers }} processes"
+            echo
+            echo '| harness | passed | failed |'
+            echo '|---|---|---|'
+            python -c '
+          import json, collections
+          counts = collections.defaultdict(lambda: [0, 0])
+          for line in open("results/runs.jsonl"):
+              run = json.loads(line)
+              counts[run["harness"]][0 if run["passed"] else 1] += 1
+          for harness, (passed, failed) in counts.items():
+              print(f"| `{harness}` | {passed} | {failed} |")
+          '
+            echo
+            echo "Lines of the log saying \`out of shared memory\`: $(grep -c 'out of shared memory' results/log.txt || true)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: locks-${{ matrix.workers }}
+          path: results/

@@ -31,7 +31,8 @@ CHOICES = {
     # Whether the SDKs of the services outside are loaded when the application is, or only where
     # they are called — which no test does.
     'imports': ('eager', 'lazy'),
-    # One process, or one per core under pytest-xdist.
+    # One process, or one per core under pytest-xdist. A number of processes is taken too
+    # (`workers=16`): `.github/workflows/locks.yml` runs more of them than the machine has cores.
     'workers': ('1', 'auto'),
     # Not brakes, so neither harness touches them: which app, and which tests. The large app is
     # the small one with the team workspace wired in; the accounts tests are the ones the small
@@ -53,7 +54,9 @@ def parse(text: str) -> dict:
     chosen = dict({'slow': SLOW, 'fast': FAST}[base])
     for change in changes:
         name, value = change.split('=')
-        assert value in CHOICES[name], f'{name} is one of {CHOICES[name]}, not {value!r}'
+        assert value in CHOICES[name] or (name == 'workers' and value.isdigit()), (
+            f'{name} is one of {CHOICES[name]}, not {value!r}'
+        )
         chosen[name] = value
     assert not (chosen['size'] == 'small' and chosen['suite'] == 'all'), (
         'the small app has no workspace for its tests to test: size=small goes with suite=accounts'
@@ -71,7 +74,7 @@ class Options:
         return [
             '-o', f'asyncio_default_fixture_loop_scope={self.loop}',
             '-o', f'asyncio_default_test_loop_scope={self.loop}',
-            *(['-n', 'auto'] if self.workers == 'auto' else []),
+            *(['-n', self.workers] if self.workers != '1' else []),
             *(['tests/api', 'tests/units'] if self.suite == 'accounts' else []),
         ]
 
