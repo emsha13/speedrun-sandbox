@@ -130,7 +130,43 @@ and the numbers say why:
   cheap once all of them go in one round trip; asking which tables have a row costs nearly what
   it saves.
 - **The schema copied from a template**, ×1.03. A process builds its schema once, in a few
-  seconds; there is little to save until the schema has many migrations.
+  seconds; there is little to save until the schema has many migrations. That is with four
+  processes, as many as the runner has cores. With more, the template is what keeps the run from
+  failing at the start — see the next section.
+
+## More processes than the lock table has room for
+
+A table made in a transaction stays locked until the transaction ends, and so do its indexes,
+sequences and types. `create_all` builds the whole schema in one transaction, so at its end it
+holds a lock on every object of the schema: one build of this one holds **3,355 locks** at the
+peak (`scripts/locks.py`). Postgres keeps the locks of every connection in one table in shared
+memory, sized when the server starts: `max_locks_per_transaction` for each connection the server
+can have, not for each transaction. As it comes, that is 64 × some 136 — room for about 8,700.
+One transaction may take far more than 64 while the others leave room, so a single build passes;
+three at the same moment do not fit.
+
+Under pytest-xdist every process builds its schema at the same moment, at the start. Measured by
+the [locks workflow](.github/workflows/locks.yml): Postgres as it comes, only `tests/units` —
+whatever fails, fails before the first test — five runs of each harness, in turns. The runner has
+four cores, so the processes here are more than it has; the lock table is the server's, whatever
+the cores.
+
+| Processes | Each builds its schema<br>`fast,workers=N` | Each copies a template<br>`fast,workers=N,schema=template` |
+|---:|---|---|
+| 4 | 5 passed of 5 | 5 passed of 5 |
+| 8 | 3 passed of 5 | 5 passed of 5 |
+| 16 | 0 passed of 5 | 5 passed of 5 |
+| 24 | 0 passed of 5 | 5 passed of 5 |
+
+A process that fails says it in Postgres's words — `out of shared memory`, `You might need to
+increase "max_locks_per_transaction"` — though no memory has run out. At eight processes it fails
+only when enough of the builds meet, which makes it look like chance. The template is built once,
+by the process that starts the run, before any worker; `CREATE DATABASE … TEMPLATE` copies files
+and takes no lock on the tables. The other ways out are to raise `max_locks_per_transaction`,
+which needs a restart of the server, or to run fewer processes.
+
+The limit is not the cores but the server the processes share: a machine with sixteen cores and
+`-n auto` meets it with no change to the tests.
 
 ## Run it
 
@@ -203,11 +239,13 @@ alone.
 
 **`workers`.** pytest-xdist, with a database per worker: the worker's id goes on the end of the
 database's name before the engine is built. It multiplies whatever the other choices left, and it
-is the one choice that costs memory.
+is the one choice that costs memory. Besides `1` and `auto` it takes a number, `workers=16`.
 
 **`schema`.** With a process per core every worker builds the schema for itself. A template
 database is built once, and `CREATE DATABASE … TEMPLATE` copies files. This grows with the size of
-the schema and the number of migrations.
+the schema and the number of migrations — and decides whether more than a few processes start at
+all (see above). Postgres will not copy a template somebody is connected to: a database browser
+left open on it breaks the copy.
 
 ## How to find where the time goes
 
